@@ -1,2 +1,0 @@
-# byu
-Built with البناء
