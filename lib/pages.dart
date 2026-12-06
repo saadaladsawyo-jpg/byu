@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'build_page.dart';
 import 'main.dart';
 import 'services.dart';
 
@@ -99,7 +100,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                 width: double.infinity,
                 child: FilledButton.icon(
                   onPressed: loading ? null : openGithub,
-                  icon: const Icon(Icons.link),
+                  icon: const AppIcon(Icons.link, size: 20, color: Colors.white),
                   label: const Padding(
                       padding: EdgeInsets.symmetric(vertical: 12), child: Text('الربط مع GitHub')),
                 ),
@@ -118,7 +119,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                 decoration: InputDecoration(
                   labelText: 'أو الصق التوكن هنا',
                   suffixIcon: IconButton(
-                      icon: const Icon(Icons.content_paste), onPressed: () => paste()),
+                      icon: const AppIcon(Icons.content_paste, size: 20), onPressed: () => paste()),
                 ),
               ),
               const SizedBox(height: 12),
@@ -184,14 +185,17 @@ class _ProjectsPageState extends State<ProjectsPage> {
         .toList();
     return Scaffold(
       appBar: AppBar(title: const Text('مشاريعي'), actions: [
-        IconButton(onPressed: load, icon: const Icon(Icons.refresh)),
+        IconButton(
+            onPressed: load,
+            icon: AppIcon(Icons.refresh,
+                size: 22, color: settings.theme == 'white' ? Colors.white : null)),
       ]),
       floatingActionButton: FloatingActionButton(
         onPressed: () async {
           await Navigator.push(context, MaterialPageRoute(builder: (_) => const NewBuild()));
           load();
         },
-        child: const Icon(Icons.add),
+        child: const AppIcon(Icons.add, color: Colors.white),
       ),
       body: Column(children: [
         Padding(
@@ -199,7 +203,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
           child: TextField(
             onChanged: (v) => setState(() => q = v),
             decoration: const InputDecoration(
-                hintText: 'ابحث باسم المشروع...', prefixIcon: Icon(Icons.search)),
+                hintText: 'ابحث باسم المشروع...', prefixIcon: Padding(padding: EdgeInsets.all(8), child: AppIcon(Icons.search, size: 20))),
           ),
         ),
         Expanded(
@@ -319,7 +323,7 @@ class _ProjectPageState extends State<ProjectPage> {
             subtitle: Text((repo['description'] ?? '').toString().isEmpty
                 ? 'بدون وصف'
                 : repo['description']),
-            trailing: const Icon(Icons.edit_outlined),
+            trailing: const AppIcon(Icons.edit_outlined, size: 18),
             onTap: () async {
               final v = await ask('وصف المشروع', (repo['description'] ?? '').toString());
               if (v != null) run(() => patch({'description': v}));
@@ -329,7 +333,7 @@ class _ProjectPageState extends State<ProjectPage> {
             leading: const AppIcon(Icons.drive_file_rename_outline),
             title: const Text('اسم المشروع'),
             subtitle: Text(name),
-            trailing: const Icon(Icons.edit_outlined),
+            trailing: const AppIcon(Icons.edit_outlined, size: 18),
             onTap: () async {
               final v = await ask('اسم جديد (بالإنجليزية)', name);
               if (v != null && v.isNotEmpty && v != name) {
@@ -358,16 +362,12 @@ class _ProjectPageState extends State<ProjectPage> {
           ),
           ListTile(
             leading: const AppIcon(Icons.android),
-            title: const Text('تنزيل آخر APK'),
-            subtitle: const Text('من آخر بناء ناجح'),
-            onTap: () => run(() async {
-              final sha = await gh.latestSuccessSha(settings.owner, name);
-              if (sha == null) throw BuildException('لا يوجد بناء ناجح لهذا المشروع بعد');
-              final p = await gh.downloadApk(
-                  owner: settings.owner, repo: name, sha: sha, projectName: name);
-              snack('تم التنزيل');
-              await OpenFilex.open(p);
-            }),
+            title: const Text('حالة البناء وآخر APK'),
+            subtitle: const Text('متابعة البناء وتنزيل التطبيق'),
+            onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => BuildPage(owner: settings.owner, repo: name))),
           ),
           ListTile(
             leading: const AppIcon(Icons.open_in_new),
@@ -376,7 +376,7 @@ class _ProjectPageState extends State<ProjectPage> {
           ),
           const Divider(),
           ListTile(
-            leading: const Icon(Icons.delete_forever, color: Colors.redAccent),
+            leading: const AppIcon(Icons.delete_forever, color: Colors.redAccent),
             title: const Text('حذف المشروع', style: TextStyle(color: Colors.redAccent)),
             onTap: () async {
               final ok = await showDialog<bool>(

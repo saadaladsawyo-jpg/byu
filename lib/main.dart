@@ -10,6 +10,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'build_page.dart';
 import 'pages.dart';
 import 'services.dart';
 
@@ -172,31 +173,61 @@ class AppIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final c = color ?? cs.primary;
-    if (!settings.glass) return Icon(icon, size: size, color: c);
-    final box = size + 16;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(box * 0.32),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-        child: Container(
-          width: box,
-          height: box,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(box * 0.32),
-            gradient: LinearGradient(
-              begin: Alignment.topRight,
-              end: Alignment.bottomLeft,
-              colors: [c.withOpacity(0.38), c.withOpacity(0.10)],
+    // يستمع للإعدادات مباشرة حتى لا تتجاهل const التحديث عند تغيير النمط
+    return ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) {
+        final cs = Theme.of(context).colorScheme;
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        final c = color ?? cs.primary;
+        if (!settings.glass) return Icon(icon, size: size, color: c);
+        final box = size + 18;
+        final r = box * 0.32;
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(r),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+            child: Container(
+              width: box,
+              height: box,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(r),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Colors.white.withOpacity(dark ? 0.28 : 0.65),
+                    c.withOpacity(dark ? 0.22 : 0.30),
+                  ],
+                ),
+                border: Border.all(color: Colors.white.withOpacity(dark ? 0.45 : 0.9), width: 1.2),
+                boxShadow: [BoxShadow(color: c.withOpacity(0.35), blurRadius: 12, offset: const Offset(0, 4))],
+              ),
+              child: Stack(alignment: Alignment.center, children: [
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: Container(
+                    height: box * 0.45,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.vertical(top: Radius.circular(r)),
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.white.withOpacity(0.45), Colors.white.withOpacity(0)],
+                      ),
+                    ),
+                  ),
+                ),
+                Icon(icon,
+                    size: size,
+                    color: color != null && color != cs.primary
+                        ? color
+                        : (dark ? Colors.white : cs.primary)),
+              ]),
             ),
-            border: Border.all(color: Colors.white.withOpacity(0.35), width: 1),
-            boxShadow: [BoxShadow(color: c.withOpacity(0.25), blurRadius: 10)],
           ),
-          child: Icon(icon, size: size, color: settings.theme == 'white' ? c : Colors.white),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -315,7 +346,7 @@ class Home extends StatelessWidget {
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NewBuild())),
-        child: const Icon(Icons.add),
+        child: const AppIcon(Icons.add, color: Colors.white),
       ),
       body: h.isEmpty
           ? Center(
@@ -460,22 +491,13 @@ class _NewBuildState extends State<NewBuild> {
       files = await withWorkflow(files);
       final repo = gh.safeName(name);
       final sha = await gh.push(owner: owner, repo: repo, files: files, private: private, onProgress: upd);
-      final run = await gh.waitRun(
-        owner: owner,
-        repo: repo,
-        sha: sha,
-        onStatus: (s) => upd(1, s),
-        cancelled: () => cancel || !mounted,
-      );
-      runUrl = run.htmlUrl;
-      if (run.conclusion != 'success') {
-        throw BuildException(
-            'فشل البناء${run.failedStep.isEmpty ? '' : ' في خطوة: ${run.failedStep}'}\n${run.htmlUrl}');
-      }
-      upd(1, 'تحميل APK...');
-      final path = await gh.downloadApk(owner: owner, repo: repo, sha: sha, projectName: name);
-      settings.addHistory({'name': name, 'ok': true, 'apk': path, 'time': DateTime.now().millisecondsSinceEpoch});
-      if (mounted) setState(() { apkPath = path; busy = false; status = 'تم البناء بنجاح'; });
+      if (!mounted) return;
+      setState(() => busy = false);
+      await Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+              builder: (_) => BuildPage(
+                  owner: owner, repo: repo, sha: sha, fileCount: files.length)));
     } catch (e) {
       final msg = e is BuildException ? e.message : 'حدث خطأ: $e';
       settings.addHistory({
@@ -505,8 +527,8 @@ class _NewBuildState extends State<NewBuild> {
         const SizedBox(height: 14),
         SegmentedButton<bool>(
           segments: const [
-            ButtonSegment(value: true, label: Text('خاص'), icon: Icon(Icons.lock_outline)),
-            ButtonSegment(value: false, label: Text('عام'), icon: Icon(Icons.public)),
+            ButtonSegment(value: true, label: Text('خاص'), icon: AppIcon(Icons.lock_outline, size: 18)),
+            ButtonSegment(value: false, label: Text('عام'), icon: AppIcon(Icons.public, size: 18)),
           ],
           selected: {private},
           onSelectionChanged: busy ? null : (s) => setState(() => private = s.first),
@@ -538,7 +560,7 @@ class _NewBuildState extends State<NewBuild> {
         const SizedBox(height: 20),
         FilledButton.icon(
           onPressed: busy ? null : start,
-          icon: const Icon(Icons.rocket_launch_outlined),
+          icon: const AppIcon(Icons.rocket_launch_outlined, size: 20, color: Colors.white),
           label: const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('ارفع وابنِ')),
         ),
         if (busy) ...[
@@ -568,7 +590,7 @@ class _NewBuildState extends State<NewBuild> {
               const SizedBox(height: 8),
               FilledButton.icon(
                 onPressed: () => OpenFilex.open(apkPath!),
-                icon: const Icon(Icons.install_mobile),
+                icon: const AppIcon(Icons.install_mobile, size: 20, color: Colors.white),
                 label: const Text('تثبيت APK'),
               ),
               const SizedBox(height: 6),

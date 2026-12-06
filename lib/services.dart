@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -161,6 +162,65 @@ class GitHub {
     return runs.isEmpty ? null : runs.first['head_sha'] as String;
   }
 
+  Future<Map<String, dynamic>?> latestRun(String owner, String repo, {String? sha}) async {
+    final q = sha != null ? '?head_sha=$sha&per_page=1' : '?per_page=1';
+    final res = await _get('/repos/$owner/$repo/actions/runs$q');
+    final runs = res['workflow_runs'] as List;
+    return runs.isEmpty ? null : Map<String, dynamic>.from(runs.first);
+  }
+
+  Future<List<Map<String, dynamic>>> runSteps(String owner, String repo, int runId) async {
+    final res = await _get('/repos/$owner/$repo/actions/runs/$runId/jobs');
+    final out = <Map<String, dynamic>>[];
+    for (final j in res['jobs']) {
+      for (final s in j['steps']) {
+        out.add(Map<String, dynamic>.from(s));
+      }
+    }
+    return out;
+  }
+
+  Future<void> cancelRun(String owner, String repo, int id) async =>
+      _post('/repos/$owner/$repo/actions/runs/$id/cancel', {});
+
+  Future<void> rerun(String owner, String repo, int id) async =>
+      _post('/repos/$owner/$repo/actions/runs/$id/rerun', {});
+
+  Future<void> deleteRun(String owner, String repo, int id) async {
+    final r = await _send(() => http.delete(
+        Uri.parse('$_base/repos/$owner/$repo/actions/runs/$id'),
+        headers: _h));
+    _decode(r);
+  }
+
+  Future<void> dispatch(String owner, String repo) async {
+    final info = await _get('/repos/$owner/$repo');
+    final wfs = await _get('/repos/$owner/$repo/actions/workflows');
+    final list = (wfs['workflows'] as List).where((w) => w['state'] == 'active').toList();
+    if (list.isEmpty) throw BuildException('لا يوجد ملف بناء (workflow) في المشروع');
+    try {
+      await _post('/repos/$owner/$repo/actions/workflows/${list.first['id']}/dispatches',
+          {'ref': info['default_branch']});
+    } on BuildException catch (e) {
+      if (e.message.contains('422')) {
+        throw BuildException(
+            'ملف البناء لا يدعم التشغيل اليدوي. استخدم «إعادة التشغيل» أو ارفع السورس من جديد');
+      }
+      rethrow;
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> contents(String owner, String repo, String path) async {
+    final p = path.isEmpty ? '' : '/${path.split('/').map(Uri.encodeComponent).join('/')}';
+    final res = await _get('/repos/$owner/$repo/contents$p');
+    final list = (res as List).map((e) => Map<String, dynamic>.from(e)).toList();
+    list.sort((a, b) {
+      final ad = a['type'] == 'dir' ? 0 : 1, bd = b['type'] == 'dir' ? 0 : 1;
+      return ad != bd ? ad.compareTo(bd) : (a['name'] as String).compareTo(b['name']);
+    });
+    return list;
+  }
+
   String safeName(String n) {
     final s = n.trim().replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
     return s.isEmpty ? 'project' : s;
@@ -289,47 +349,80 @@ class GitHub {
     }
   }
 
+  Future<List<int>> _fetch(String url,
+      {void Function(int got, int total)? onProgress, int expected = 0}) async {
+    final client = http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse(url))
+        ..headers.addAll(_h)
+        ..followRedirects = false;
+      var resp = await client.send(req).timeout(const Duration(seconds: 60));
+      if (resp.statusCode >= 300 && resp.statusCode < 400) {
+        final loc = resp.headers['location']!;
+        resp = await client.send(http.Request('GET', Uri.parse(loc)));
+      }
+      if (resp.statusCode != 200) throw BuildException('فشل التحميل (${resp.statusCode})');
+      final total = (resp.contentLength ?? 0) > 0 ? resp.contentLength! : expected;
+      final buf = BytesBuilder(copy: false);
+      var got = 0;
+      await for (final c in resp.stream) {
+        buf.add(c);
+        got += c.length;
+        onProgress?.call(got, total);
+      }
+      return buf.takeBytes();
+    } on SocketException {
+      throw BuildException('لا يوجد اتصال بالإنترنت');
+    } on http.ClientException {
+      throw BuildException('انقطع الاتصال أثناء التحميل');
+    } finally {
+      client.close();
+    }
+  }
+
   /// يحمّل الـ APK من artifacts ويعيد مساره
   Future<String> downloadApk({
     required String owner,
     required String repo,
     required String sha,
     required String projectName,
+    void Function(int got, int total)? onProgress,
   }) async {
     final res = await _get('/repos/$owner/$repo/actions/artifacts?per_page=20');
     final arts = (res['artifacts'] as List)
         .where((a) => a['workflow_run']?['head_sha'] == sha && a['expired'] == false)
         .toList();
     if (arts.isEmpty) throw BuildException('اكتمل البناء لكن لم يتم العثور على ملف APK');
-    final url = arts.first['archive_download_url'] as String;
+    final bytes = await _fetch(arts.first['archive_download_url'] as String,
+        onProgress: onProgress, expected: (arts.first['size_in_bytes'] ?? 0) as int);
+    final zip = ZipDecoder().decodeBytes(bytes);
+    final apk = zip.files.firstWhere((f) => f.isFile && f.name.endsWith('.apk'),
+        orElse: () => throw BuildException('لا يوجد APK داخل الملف الناتج'));
+    final dir = (await getExternalStorageDirectory()) ?? await getApplicationDocumentsDirectory();
+    final out = File('${dir.path}/${safeName(projectName)}.apk');
+    await out.writeAsBytes(apk.content as List<int>);
+    return out.path;
+  }
 
-    final client = http.Client();
-    try {
-      final req = http.Request('GET', Uri.parse(url))
-        ..headers.addAll(_h)
-        ..followRedirects = false;
-      final first = await client.send(req).timeout(const Duration(seconds: 60));
-      http.Response r;
-      if (first.statusCode >= 300 && first.statusCode < 400) {
-        final loc = first.headers['location']!;
-        r = await http.Response.fromStream(await client.send(
-            http.Request('GET', Uri.parse(loc))..followRedirects = true));
-      } else {
-        r = await http.Response.fromStream(first);
+  /// آخر أسطر سجل الخطوة الفاشلة
+  Future<String> failedLog(String owner, String repo, int runId, String failedStep) async {
+    final bytes = await _fetch('$_base/repos/$owner/$repo/actions/runs/$runId/logs');
+    final zip = ZipDecoder().decodeBytes(bytes);
+    final files = zip.files.where((f) => f.isFile).toList();
+    ArchiveFile? pick;
+    if (failedStep.isNotEmpty) {
+      for (final f in files) {
+        if (f.name.contains('/') && f.name.contains(failedStep)) pick = f;
       }
-      if (r.statusCode != 200) throw BuildException('فشل تحميل الملف (${r.statusCode})');
-      final zip = ZipDecoder().decodeBytes(r.bodyBytes);
-      final apk = zip.files.firstWhere((f) => f.isFile && f.name.endsWith('.apk'),
-          orElse: () => throw BuildException('لا يوجد APK داخل الملف الناتج'));
-      final dir = (await getExternalStorageDirectory()) ?? await getApplicationDocumentsDirectory();
-      final out = File('${dir.path}/${safeName(projectName)}.apk');
-      await out.writeAsBytes(apk.content as List<int>);
-      return out.path;
-    } on SocketException {
-      throw BuildException('لا يوجد اتصال بالإنترنت');
-    } finally {
-      client.close();
     }
+    pick ??= files.firstWhere((f) => !f.name.contains('/'), orElse: () => files.first);
+    final text = utf8.decode(pick.content as List<int>, allowMalformed: true);
+    var lines = text
+        .split('\n')
+        .map((l) => l.replaceFirst(RegExp(r'^\d{4}-\d\d-\d\dT[\d:.]+Z\s?'), ''))
+        .toList();
+    if (lines.length > 150) lines = lines.sublist(lines.length - 150);
+    return lines.join('\n');
   }
 }
 
